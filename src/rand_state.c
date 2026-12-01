@@ -1,6 +1,11 @@
-#include "../include/lib.c"
+#include "lib.h"
+#include <fcntl.h>
+#include <math.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
 
-/* taken from rosettacode: https://rosettacode.org/wiki/Pseudo-random_numbers/Splitmix64#include 
+/* taken from rosettacode: https://rosettacode.org/wiki/Pseudo-random_numbers/Splitmix64#include
  * credit: Sebastiano Vigna */
 
 static uint64_t splitmix64_next(uint64_t *state);
@@ -12,8 +17,8 @@ static uint64_t splitmix64_next(uint64_t *state) {
 	return z ^ (z >> 31);
 }
 
-rng_state *rng_from_seed(uint64_t seed) {
-	rng_state *r = calloc(1, sizeof(rng_state));
+struct rand_state *rng_from_seed(uint64_t seed) {
+	struct rand_state *r = (struct rand_state *)calloc(1, sizeof(struct rand_state));
 	if (!r)
 		return NULL;
 	uint64_t s = seed;
@@ -22,7 +27,7 @@ rng_state *rng_from_seed(uint64_t seed) {
 	return r;
 }
 
-rng_state *rng_from_entropy() {
+struct rand_state *rng_from_entropy(void) {
 	uint64_t seed = 0;
 	int fd = open("/dev/urandom", O_RDONLY);
 	if (fd >= 0) {
@@ -36,7 +41,7 @@ rng_state *rng_from_entropy() {
 	return rng_from_seed(t);
 }
 
-void rng_free(rng_state *r) {
+void rng_free(struct rand_state *r) {
 	if (!r)
 		return;
 	r->state = 0;
@@ -44,7 +49,7 @@ void rng_free(rng_state *r) {
 }
 
 /* 64-bit raw output from SplitMix64 (advances state) */
-uint64_t rng_next_u64(rng_state *r) {
+uint64_t rng_next_u64(struct rand_state *r) {
 	// splitmix as both seeder and generator
 	uint64_t s = r->state;
 	uint64_t out = splitmix64_next(&s);
@@ -53,26 +58,24 @@ uint64_t rng_next_u64(rng_state *r) {
 }
 
 /* 32-bit output (take upper 32 bits of previous 64-bit output) */
-uint32_t rng_next_u32(rng_state *r) {
+uint32_t rng_next_u32(struct rand_state *r) {
 	uint64_t u64 = rng_next_u64(r);
 	return (uint32_t)(u64 >> 32);
 }
 
 /* uniform float32 in [0,1). Avoid producing exact 1.0. */
-float rng_next_f32(rng_state *r) {
+float rng_next_f32(struct rand_state *r) {
 	uint32_t u = rng_next_u32(r);
-	// -> convert using double to reduce rounding bias, then cast to float
-	double x = (double)u / 4294967296.0; // 2^32
-	return (float)x;
+	return (float)(u >> 8) * (1.0f / 16777216.0f); // 2^-24
 }
 
 /* uniform integer in [0, n) unbiased using rejection sampling. assumes 1 <= n <= 2^32. */
-uint32_t rng_uniform_int(rng_state *r, uint32_t n) {
+uint32_t rng_uniform_int(struct rand_state *r, uint32_t n) {
 	if (n == 0) {
 		return 0;
 	}
 	const uint64_t limit = 4294967296ULL; // 2^32
-	uint64_t bound = (limit / n) * n;     // largest multiple of n < 2^32
+	uint64_t bound = (limit / n) * n;	  // largest multiple of n < 2^32
 	uint32_t x;
 	while (1) {
 		x = rng_next_u32(r);
@@ -82,7 +85,7 @@ uint32_t rng_uniform_int(rng_state *r, uint32_t n) {
 }
 
 /* Box-Muller normal sampler (mean, std) returning float32 -> to get curves from flat lines. */
-void rng_normal_f32(rng_state *r, float mean, float stddev, float *out_1, float *out_2) {
+void rng_normal_f32(struct rand_state *r, float mean, float stddev, float *out_1, float *out_2) {
 	// generate two uniform floats in (0,1], avoid zero.
 	// using u in (0,1] by mapping u = (u32 + 1) / 2^32 to avoid log(0).
 	uint32_t a = rng_next_u32(r);
@@ -90,7 +93,7 @@ void rng_normal_f32(rng_state *r, float mean, float stddev, float *out_1, float 
 	double u1 = ((double)a + 1.0) / 4294967296.0; // max 2^32
 	double u2 = ((double)b + 1.0) / 4294967296.0; // max 2^32
 	double rads = sqrt(-2.0 * log(u1));
-	double theta = 2.0 * M_PI * u2;
+	double theta = 2.0 * RUPERT_PI * u2;
 	double z1 = rads * cos(theta);
 	double z2 = rads * sin(theta);
 	*out_1 = mean + stddev * (float)z1;
@@ -98,7 +101,7 @@ void rng_normal_f32(rng_state *r, float mean, float stddev, float *out_1, float 
 }
 
 /* block allocation -> fill contiguous float32 buffer with uniform in [a,b). */
-void rng_linear_block_fill_uniform_f32(rng_state *r, float *dst, size_t n, float a, float b) {
+void rng_linear_block_fill_uniform_f32(struct rand_state *r, float *dst, size_t n, float a, float b) {
 	float range = b - a;
 	for (size_t i = 0; i < n; ++i) {
 		float u = rng_next_f32(r);
@@ -107,7 +110,7 @@ void rng_linear_block_fill_uniform_f32(rng_state *r, float *dst, size_t n, float
 }
 
 /* block allocation -> fill contiguous float32 buffer with normal(mean,std) */
-void rng_linear_block_fill_normal_f32(rng_state *r, float *dst, size_t n, float mean, float stddev) {
+void rng_linear_block_fill_normal_f32(struct rand_state *r, float *dst, size_t n, float mean, float stddev) {
 	size_t i = 0;
 	for (; i + 1 < n; i += 2) {
 		float out_1, out_2;
@@ -125,7 +128,7 @@ void rng_linear_block_fill_normal_f32(rng_state *r, float *dst, size_t n, float 
 }
 
 /* shuffle in position -> fisher-yates shuffle for integer array (in-place) */
-void rng_shuffle_float_array(rng_state *r, float *arr, size_t n) {
+void rng_shuffle_float_array(struct rand_state *r, float *arr, size_t n) {
 	if (n <= 1)
 		return;
 	for (size_t i = n - 1; i > 0; --i) {

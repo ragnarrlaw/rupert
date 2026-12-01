@@ -57,6 +57,7 @@ dkms.conf
 # project structure
 bin/
 out/
+build/
 
 # clang
 .clangd
